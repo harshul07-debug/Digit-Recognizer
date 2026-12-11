@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Digit recognizer</title>
+<style>
+:root {
+  --bg: #e8ecf0; --surface: #f8fafb; --ink: #18202b; --muted: #5b6776;
+  --line: #c6cdd6; --accent: #2b4fd8; --warn: #c2410c;
+  --font: "Avenir Next", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #11161d; --surface: #1a212b; --ink: #e8edf3; --muted: #93a0b0;
+          --line: #2f3946; --accent: #7d9bff; --warn: #fb923c; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--font); }
+main { max-width: 920px; margin: 0 auto; padding: 32px 20px 48px; }
+h1 { font-size: 1.75rem; margin: 0 0 4px; letter-spacing: -0.01em; }
+.lede { color: var(--muted); margin: 0 0 28px; max-width: 60ch; }
+.grid { display: grid; grid-template-columns: 300px 1fr; gap: 20px; }
+@media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+section { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+h2 { font-size: 1rem; margin: 0 0 12px; }
+#pad { width: 100%; max-width: 264px; aspect-ratio: 1; background: #000; border-radius: 6px;
+       touch-action: none; cursor: crosshair; display: block; }
+.row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--line);
+         background: var(--surface); color: var(--ink); cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:focus-visible, canvas:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.result { display: flex; align-items: center; gap: 20px; margin-bottom: 16px; }
+#big { font-size: 4.5rem; line-height: 1; font-weight: 700; min-width: 1.2ch; text-align: center; }
+#view { width: 96px; height: 96px; image-rendering: pixelated; border-radius: 4px; background: #000; }
+.caption { color: var(--muted); font-size: 0.875rem; }
+#msg { min-height: 1.5em; margin: 0 0 12px; }
+#msg.warn { color: var(--warn); }
+.bars { display: grid; gap: 4px; }
+.bar { display: grid; grid-template-columns: 1.5ch 1fr 5ch; gap: 8px; align-items: center; font-size: 0.875rem; }
+.track { height: 10px; background: var(--bg); border-radius: 5px; overflow: hidden; }
+.fill { height: 100%; width: 0; background: var(--line); transition: width .2s; }
+.bar.top .fill { background: var(--accent); }
+.bar span:last-child { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.samples { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 8px; }
+.samples button { padding: 0; border: 2px solid transparent; background: #000; line-height: 0; border-radius: 4px; }
+.samples button[aria-pressed="true"] { border-color: var(--accent); }
+.samples canvas { width: 100%; image-rendering: pixelated; }
+.full { margin-top: 20px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Digit recognizer</h1>
+  <p class="lede">A small neural network trained on 8×8 images. Draw a digit, or pick a held-out sample the model never trained on.</p>
+
+  <div class="grid">
+    <section aria-labelledby="draw-h">
+      <h2 id="draw-h">Draw a digit</h2>
+      <canvas id="pad" width="280" height="280" tabindex="0" aria-label="Drawing area"></canvas>
+      <div class="row">
+        <button class="primary" id="go">Recognize</button>
+        <button id="clear">Clear</button>
+      </div>
+    </section>
+
+    <section aria-labelledby="res-h" aria-live="polite">
+      <h2 id="res-h">Prediction</h2>
+      <p id="msg" class="caption">Draw a digit and select Recognize.</p>
+      <div class="result">
+        <div id="big">–</div>
+        <div>
+          <canvas id="view" width="8" height="8" aria-label="8 by 8 image sent to the model"></canvas>
+          <div class="caption">What the model sees</div>
+        </div>
+      </div>
+      <div class="bars" id="bars"></div>
+    </section>
+  </div>
+
+  <section class="full" aria-labelledby="s-h">
+    <h2 id="s-h">Held-out samples</h2>
+    <div class="samples" id="samples"></div>
+  </section>
+</main>
+
+<script>
+const pad = document.getElementById('pad'), ctx = pad.getContext('2d');
+const view = document.getElementById('view'), vctx = view.getContext('2d');
+const msg = document.getElementById('msg'), big = document.getElementById('big');
+const bars = document.getElementById('bars');
+let drawing = false, last = null;
+
+function resetPad() { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 280, 280); }
+resetPad();
+ctx.strokeStyle = '#fff'; ctx.lineWidth = 22; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+
+function pos(e) {
+  const r = pad.getBoundingClientRect();
+  return [(e.clientX - r.left) * 280 / r.width, (e.clientY - r.top) * 280 / r.height];
+}
+pad.addEventListener('pointerdown', e => { drawing = true; last = pos(e); pad.setPointerCapture(e.pointerId);
+  ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(last[0] + 0.1, last[1]); ctx.stroke(); });
+pad.addEventListener('pointermove', e => { if (!drawing) return; const p = pos(e);
+  ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(...p); ctx.stroke(); last = p; });
+['pointerup', 'pointercancel'].forEach(t => pad.addEventListener(t, () => { drawing = false; }));
+
+// Crop the drawing to its bounding box, fit it in the middle of a 64x64 canvas,
+// then average 8x8 blocks down to an 8x8 image scaled to 0..16 like the dataset.
+function drawingToPixels() {
+  const d = ctx.getImageData(0, 0, 280, 280).data;
+  let x0 = 280, y0 = 280, x1 = -1, y1 = -1;
+  for (let y = 0; y < 280; y++) for (let x = 0; x < 280; x++)
+    if (d[(y * 280 + x) * 4] > 40) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  if (x1 < 0) return null;
+  const w = x1 - x0 + 1, h = y1 - y0 + 1, s = Math.max(w, h), box = 48;
+  const t = document.createElement('canvas'); t.width = t.height = 64;
+  const tc = t.getContext('2d'); tc.fillStyle = '#000'; tc.fillRect(0, 0, 64, 64);
+  tc.imageSmoothingQuality = 'high';
+  const dw = w / s * box, dh = h / s * box;
+  tc.drawImage(pad, x0, y0, w, h, (64 - dw) / 2, (64 - dh) / 2, dw, dh);
+  const td = tc.getImageData(0, 0, 64, 64).data, out = [];
+  for (let by = 0; by < 8; by++) for (let bx = 0; bx < 8; bx++) {
+    let sum = 0;
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) sum += td[((by * 8 + y) * 64 + bx * 8 + x) * 4];
+    out.push(sum / 64);
+  }
+  const mx = Math.max(...out);
+  return out.map(v => Math.round(v / mx * 16 * 100) / 100);
+}
+
+function showPixels(px, c = vctx) {
+  const img = c.createImageData(8, 8);
+  px.forEach((v, i) => { const g = Math.round(v / 16 * 255);
+    img.data.set([g, g, g, 255], i * 4); });
+  c.putImageData(img, 0, 0);
+}
+
+function buildBars() {
+  bars.innerHTML = '';
+  for (let i = 0; i < 10; i++) {
+    bars.insertAdjacentHTML('beforeend',
+      `<div class="bar" id="b${i}"><span>${i}</span><div class="track"><div class="fill"></div></div><span>0%</span></div>`);
+  }
+}
+buildBars();
+
+async function predict(px, truth) {
+  showPixels(px);
+  msg.className = 'caption'; msg.textContent = 'Predicting…';
+  try {
+    const r = await fetch('/api/predict', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pixels: px }) });
+    const j = await r.json();
+    if (!r.ok) { msg.className = 'warn'; msg.textContent = j.error || 'Request failed.'; return; }
+    big.textContent = j.digit;
+    j.probabilities.forEach((p, i) => {
+      const b = document.getElementById('b' + i);
+      b.classList.toggle('top', i === j.digit);
+      b.querySelector('.fill').style.width = (p * 100) + '%';
+      b.lastElementChild.textContent = (p * 100).toFixed(1) + '%';
+    });
+    let text = `Confidence ${(j.confidence * 100).toFixed(1)}%.`;
+    if (truth !== undefined) text += ` True label: ${truth}${truth === j.digit ? ' (correct)' : ' (wrong)'}.`;
+    if (j.low_confidence) { msg.className = 'warn'; text += ' The model is unsure; try drawing larger and more clearly.'; }
+    else msg.className = 'caption';
+    msg.textContent = text;
+  } catch { msg.className = 'warn'; msg.textContent = 'Could not reach the server. Is it still running?'; }
+}
+
+document.getElementById('go').onclick = () => {
+  const px = drawingToPixels();
+  if (!px) { msg.className = 'warn'; msg.textContent = 'The canvas is blank. Draw a digit first.'; return; }
+  document.querySelectorAll('.samples button').forEach(b => b.setAttribute('aria-pressed', 'false'));
+  predict(px);
+};
+document.getElementById('clear').onclick = () => {
+  resetPad(); big.textContent = '–'; vctx.clearRect(0, 0, 8, 8); buildBars();
+  msg.className = 'caption'; msg.textContent = 'Draw a digit and select Recognize.';
+};
+
+fetch('/api/samples').then(r => r.json()).then(({ samples }) => {
+  const box = document.getElementById('samples');
+  samples.forEach(s => {
+    const b = document.createElement('button');
+    b.setAttribute('aria-pressed', 'false'); b.setAttribute('aria-label', 'Sample image ' + s.id);
+    const c = document.createElement('canvas'); c.width = c.height = 8;
+    showPixels(s.pixels, c.getContext('2d')); b.appendChild(c);
+    b.onclick = () => {
+      document.querySelectorAll('.samples button').forEach(x => x.setAttribute('aria-pressed', 'false'));
+      b.setAttribute('aria-pressed', 'true'); predict(s.pixels, s.label);
+    };
+    box.appendChild(b);
+  });
+});
+</script>
+</body>
+</html>
